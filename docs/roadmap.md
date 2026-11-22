@@ -42,6 +42,14 @@ at a time: port it, match the reference exactly, make it fast, move on. Tick a p
       30 s of Russian in 5.3 s with GigaAM and 7.7 s with Parakeet V3 on two N100 cores (#104).
       [Plan](plans/completed/20261114-cpu.md)
 
+- [x] **21. Speaker diarization:** NVIDIA's Nemotron 3 Diarization (8 speakers), `wavo::Diarizer`
+      and `wavo run --diarize` on the GPU or the CPU, 1.5× parakeet.cpp's speed on Metal on an M5
+      (#100); OpenAI's `diarized_json` in `wavo serve`.
+      [Plan](plans/completed/20261110-diarization.md)
+- [x] **Docker image** `ghcr.io/vladkens/wavo`, x86_64 and arm64, pushed on main and on release:
+      Intel and AMD GPUs through `/dev/dri` on x86_64, else the CPU; on an N100 as fast as outside
+      it (#116).
+
 Open:
 
 - **Hotwords:** `Options::hotwords` favours the caller's words in the decoder; CTC done, RNN-T
@@ -55,7 +63,8 @@ Open:
   rest of the [speed plan](plans/20261012-speed.md), the tier on AMD and Intel Arc, and the Linux
   plan's portable-encoder items. On Apple M5 and newer the GEMM runs on the Metal 4 tensor API:
   GigaAM, Parakeet and Whisper 1.5–1.9× faster there, ahead of transcribe.cpp on every model.
-- **Server, more:** a Docker image and the Wyoming protocol (Home Assistant).
+- **Server, more:** the Wyoming protocol (Home Assistant).
+- **Diarization, more:** the low-latency streaming presets, the Neural Engine (fixed shapes).
 - **Fast build.** The in-house FFT replaced `rustfft` (#15); left: wgpu features per target.
   [Plan](plans/20261010-fast-build.md)
 - **Other engines.** Measure wavo against the other ways to run the same models on a Mac, not
@@ -63,6 +72,19 @@ Open:
 - **GPU headroom on Parakeet.** Core ML on the same M2 GPU takes 8–15% less time end to end
   (FluidAudio GPU 134 vs wavo 145 ms on jfk, 372 vs 437 ms on dots). Profile our encoder against
   it and close the gap.
+- **Auto language** (#31): `wavo run`, `serve` and wavo-app pick the downloaded model for the
+  spoken language. [Plan](plans/20261116-auto-language.md)
+- **Subtitles for Bazarr, Plex and Jellyfin.** [Plan](plans/20261116-subtitles.md)
+- **GigaAM on the Neural Engine** in overlapping windows with one decode, as Parakeet (#78):
+  its 15 s pieces break sentences too.
+- **Other kinds of models,** each its own type beside `Model` and `Diarizer`, not a mode of a
+  speech model; `ModelInfo` gains the kind later, additively (`diarization()` stays):
+  - translation (#83): a separate model from the text, for every speech model; candidates
+    NLLB, MADLAD-400, small LLMs, to research;
+  - text cleanup, text to text: punctuation, numbers as digits (#78; wavo-app's Russian rules),
+    filler words;
+  - speaker names: a voice-print model and a sample per person, as OpenAI's
+    `known_speaker_names` and `known_speaker_references`; then names in SRT and WebVTT `<v>`.
 
 Later research: **accuracy against the originals.** Plan: [docs/plans/20261011-accuracy.md](plans/20261011-accuracy.md).
 
