@@ -121,12 +121,14 @@ impl Sortformer {
         Backend::Gpu(b) => b.1.embed(&b.0, &mel)?,
         Backend::Cpu(encoder) => encoder.embed(&mel),
         Backend::Ane(_) => unreachable!("the diarizer has no Neural Engine program"),
+        Backend::External(_) => unreachable!("the diarizer takes no outside encoder"),
       };
       let x: Vec<f32> = state.context().chain(&embs).copied().collect();
       let out = match &self.backend {
         Backend::Gpu(b) => b.1.predict(&b.0, &x)?,
         Backend::Cpu(encoder) => encoder.predict(&x),
         Backend::Ane(_) => unreachable!("the diarizer has no Neural Engine program"),
+        Backend::External(_) => unreachable!("the diarizer takes no outside encoder"),
       };
       // The chunk's frames follow the context's, and those ahead the chunk's; past the last mel
       // frame are the padding's.
