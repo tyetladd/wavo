@@ -926,6 +926,8 @@ fn gigaam_takes_an_outside_encoder() {
     wavo::Model::load_external(model_path("parakeet-ultra"), Box::new(encoder)).unwrap();
   assert_eq!(parakeet.device().to_string(), "CPU (joint zeros)");
   assert_eq!(parakeet.transcribe(&vec![0.01; 3 * 16000]).unwrap().text, "");
+}
+
 #[test]
 fn nemotron_diarization_cpu() {
   check_on("Nemotron-3-Diarization", wavo::Backend::Cpu, DIARIZATION);
