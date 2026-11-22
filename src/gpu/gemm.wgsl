@@ -40,6 +40,13 @@ var<immediate> p: Params;
 // `a` for the GEMM's 16-byte loads.
 @group(0) @binding(0) var<storage, read> a4: array<vec4<f32>>;
 
+// unpack4xI8 by hand: the four signed bytes of x, the lowest first. The built-in takes Adreno 6xx's
+// Vulkan driver down (the Galaxy S20 Ultra's Adreno 650, driver of 10/2021: the device is lost
+// as the pipeline compiles), so it is spelt out as shifts.
+fn unpack_i8(x: u32) -> vec4<i32> {
+  return bitcast<vec4<i32>>(vec4<u32>(x << 24u, x << 16u, x << 8u, x)) >> vec4<u32>(24u);
+}
+
 // Rounds to the nearest f16, ties to even, by hand: NVIDIA's Vulkan driver folds
 // unpack2x16float(pack2x16float(x)) into x and AMD's truncates. Normal halves keep 10 mantissa
 // bits, subnormal ones are multiples of 2^-24. Values past the f16 range keep their exponent
@@ -124,7 +131,7 @@ fn w_floats(v: vec4<u32>) -> vec4<f32> {
     case 1u: { x = vec4(unpack2x16float(v.x), unpack2x16float(v.y)); }
     default: {
       let s = unpack2x16float(v.y);
-      x = vec4<f32>(unpack4xI8(v.x)) * select(s.x, s.y, v.z == 1u);
+      x = vec4<f32>(unpack_i8(v.x)) * select(s.x, s.y, v.z == 1u);
     }
   }
   return vec4(to_half(x.x), to_half(x.y), to_half(x.z), to_half(x.w));
@@ -258,7 +265,7 @@ fn dot8(row: u32, j: u32, a0: vec4<f32>, a1: vec4<f32>) -> f32 {
     }
     default: {
       let q = x / 4u;
-      let d = dot(vec4<f32>(unpack4xI8(w[q])), a0) + dot(vec4<f32>(unpack4xI8(w[q + 1u])), a1);
+      let d = dot(vec4<f32>(unpack_i8(w[q])), a0) + dot(vec4<f32>(unpack_i8(w[q + 1u])), a1);
       return d * scale(x / 32u);
     }
   }
@@ -321,7 +328,7 @@ fn embed(@builtin(global_invocation_id) id: vec3<u32>) {
   switch WTYPE {
     case 0u: { v = bitcast<f32>(w[x]); }
     case 1u: { v = unpack2x16float(w[x / 2u])[x % 2u]; }
-    default: { v = f32(unpack4xI8(w[x / 4u])[x % 4u]) * scale(x / 32u); }
+    default: { v = f32(unpack_i8(w[x / 4u])[x % 4u]) * scale(x / 32u); }
   }
   c[i] = v + a[p.offset + i] + bias[i];
 }
