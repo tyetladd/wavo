@@ -10,6 +10,7 @@
 """Sber's own GigaAM code on wer.py's sets and the app's speech fixtures, as a reference.
 
     scripts/reference-gigaam.py score [--models ...]   # the Markdown table of what's run
+    scripts/reference-gigaam.py dump --model v4_rnnt AUDIO... [--out DIR]   # per-layer outputs
     scripts/reference-gigaam.py run --models v4_rnnt,v4_ctc,v3_e2e_rnnt,v3_e2e_ctc
                                     --sets fleurs-ru,fleurs-en,fixtures
                                     [--fixtures DIR] [--limit N]
@@ -195,6 +196,54 @@ def score(args):
                 print("| " + " | ".join(str(c) for c in cells) + " |")
 
 
+def dump(args):
+    """Every stage's output for each AUDIO, as raw f32 with shapes.json, for wavo's per-layer tests."""
+    import numpy as np
+    import torch
+
+    model = load(args.model)
+    enc = model.encoder
+    seen: dict[str, np.ndarray] = {}
+
+    def keep(name, value):
+        seen[name] = value.detach().float().cpu().numpy()[0]
+
+    hooks = [enc.encoder_embed.register_forward_hook(lambda m, i, o: keep("embed", o[0]))]
+    index = 0
+    for k, stack in enumerate(enc.encoder.encoders):
+        hooks.append(stack.register_forward_hook(lambda m, i, o, k=k: keep(f"stack{k}", o)))
+        for layer in stack.layers:
+            hooks.append(layer.register_forward_hook(lambda m, i, o, n=index: keep(f"layer.{n}", o)))
+            index += 1
+
+    head = model.heads["e2e"]
+    for audio in args.audio:
+        seen.clear()
+        with torch.inference_mode():
+            wav, length = model.prepare_wav(str(audio))
+            features, flen = model.preprocessor(wav, length)
+            keep("mel", features.transpose(1, 2))
+            encoded, _ = enc(features, flen)
+            keep("encoded", encoded.transpose(1, 2))
+            if hasattr(head, "decoder_layers"):  # CTC: the logits before log_softmax
+                keep("head", head.decoder_layers(encoded).transpose(1, 2))
+            else:  # RNN-T: the joint's encoder projection
+                keep("head", head.joint.enc(encoded.transpose(1, 2)))
+            text = text_of(model.transcribe(str(audio)))
+        for k in range(len(enc.encoder.encoders)):  # each stack's output back at 40 ms, 768 wide
+            seen[f"stack{k}"] = seen[f"stack{k}"].reshape(-1, seen["embed"].shape[-1])
+        out = args.out / Path(audio).stem
+        out.mkdir(parents=True, exist_ok=True)
+        for name, value in seen.items():
+            value.astype("<f4").tofile(out / f"{name}.f32")
+        shapes = {name: list(value.shape) for name, value in seen.items()}
+        (out / "shapes.json").write_text(json.dumps(shapes, indent=1))
+        (out / "text.txt").write_text(text, encoding="utf-8")
+        print(f"{out}: mel {shapes['mel']}, embed {shapes['embed']}, {index} layers, {text[:60]}")
+    for h in hooks:
+        h.remove()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -206,8 +255,12 @@ def main():
     c = sub.add_parser("score")
     c.add_argument("--models", default="v4_rnnt,v4_ctc,v3_e2e_rnnt,v3_e2e_ctc")
     c.add_argument("--fixtures", type=Path, default=FIXTURES)
+    d = sub.add_parser("dump")
+    d.add_argument("--model", default="v4_rnnt")
+    d.add_argument("--out", type=Path, default=wer.WORK.parent / "zap")
+    d.add_argument("audio", type=Path, nargs="+")
     args = parser.parse_args()
-    {"run": run, "score": score}[args.command](args)
+    {"run": run, "score": score, "dump": dump}[args.command](args)
 
 
 if __name__ == "__main__":
