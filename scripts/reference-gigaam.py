@@ -71,6 +71,13 @@ def longform_text(result) -> str:
     return " ".join(s.text.strip() for s in result.segments if s.text.strip())
 
 
+def transcribe(model, audio: Path, audio_s: float) -> tuple[str, bool]:
+    """The clip's text, and whether it went through the long-form path (over the package's 30 s)."""
+    if audio_s > 30.0:
+        return longform_text(model.transcribe_longform(str(audio))), True
+    return text_of(model.transcribe(str(audio))), False
+
+
 def load(name: str):
     import gigaam
     import torch
@@ -103,18 +110,16 @@ def run(args):
             todo = [c for c in clips if c[0] not in done]
             if not todo:
                 continue
-            text_of(model.transcribe(str(todo[0][1])))  # warm-up, out of the times
+            lengths = {id: seconds(audio) for id, audio, _ in todo}
+            shortest = min(todo, key=lambda c: lengths[c[0]])
+            transcribe(model, shortest[1], lengths[shortest[0]])  # warm-up, out of the times
             long = 0
             with open(out, "a", encoding="utf-8") as f:
                 for id, audio, _ in wer.tqdm(todo, desc=f"{name} {dataset}", **wer.CLIP_BAR):
-                    audio_s = seconds(audio)
-                    longform = audio_s > 30.0
+                    audio_s = lengths[id]
                     start = time.perf_counter()
-                    if longform:
-                        text = longform_text(model.transcribe_longform(str(audio)))
-                        long += 1
-                    else:
-                        text = text_of(model.transcribe(str(audio)))
+                    text, longform = transcribe(model, audio, audio_s)
+                    long += longform
                     time_s = time.perf_counter() - start
                     row = {"id": id, "text": text, "audio_s": round(audio_s, 3),
                            "time_s": round(time_s, 4), "longform": longform}  # fmt: skip
