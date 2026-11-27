@@ -9,6 +9,7 @@
 # ///
 """Sber's own GigaAM code on wer.py's sets and the app's speech fixtures, as a reference.
 
+    scripts/reference-gigaam.py score [--models ...]   # the Markdown table of what's run
     scripts/reference-gigaam.py run --models v4_rnnt,v4_ctc,v3_e2e_rnnt,v3_e2e_ctc
                                     --sets fleurs-ru,fleurs-en,fixtures
                                     [--fixtures DIR] [--limit N]
@@ -122,6 +123,73 @@ def run(args):
             print(f"{name} {dataset}: {len(todo)} clips, {long} longform", flush=True)
 
 
+# The fixtures read as plain speech, scored by WER: their references are written as said. ru-it and
+# ru-terms are the dictionary's, written as spoken (`докер`), so their WER punishes a model that
+# writes `Docker`: ru-it is scored by its terms instead ([term_hits]), ru-terms not at all.
+RU_FIXTURES = ("ru-general", "ru-typical", "ru-long", "ru-short")
+
+
+def rows_of(model: str, dataset: str) -> list[dict]:
+    file = wer.texts_of(BACKEND, model, dataset)
+    return [json.loads(x) for x in file.read_text().splitlines()] if file.exists() else []
+
+
+def term_hits(app: Path):
+    """The core's `the_it_dictionary_reads_its_page` count: of the terms the reading page writes
+    (`docs/dictionary/it-ru-reading.md`, before its control paragraph), how many a text writes the
+    same, each term found as a whole word, longest first so `Docker Compose` isn't also a `Docker`.
+    Returns the count function and the page's total."""
+    lines = (app / "core" / "dictionaries" / "it-ru.txt").read_text(encoding="utf-8").splitlines()
+    terms = {l.rsplit("->", 1)[-1].strip() for l in lines if l.strip() and not l.startswith("#")}
+    terms = sorted(terms, key=lambda t: (-len(t), t))
+    page = (app / "docs" / "dictionary" / "it-ru-reading.md").read_text(encoding="utf-8")
+    expected = page.split("---")[1].split("**Control")[0]
+
+    def count(text: str) -> list[int]:
+        found = []
+        for term in terms:
+            n, start = 0, 0
+            while (i := text.find(term, start)) >= 0:
+                end = i + len(term)
+                if not (i and text[i - 1].isalnum()) and not (end < len(text) and text[end].isalnum()):
+                    text = text[:i] + " " + text[end:]
+                    n, start = n + 1, i + 1
+                else:
+                    start = end
+            found.append(n)
+        return found
+
+    want = count(expected)
+    return (lambda text: sum(min(g, w) for g, w in zip(count(text), want))), sum(want)
+
+
+def score(args):
+    """One line per model: FLEURS ru, its no-digits clips, the IT terms, the plain fixtures, speed."""
+    hits, total = term_hits(args.fixtures.parents[1])
+    head = ["model", "fleurs-ru", "no digits", "missing", f"IT terms (of {total})", *RU_FIXTURES]
+    head += ["speed", "longform"]
+    print("| " + " | ".join(head) + " |")
+    print("|" + "---|" * len(head))
+    refs = {id: text for id, _, text in fixture_clips(args.fixtures)}
+    for model in args.models.split(","):
+        for name in (f"ref-{model}", f"ref-{model}+dict"):
+            cells = [name]
+            fleurs = rows_of(name, "fleurs-ru")
+            if fleurs:
+                (full, plain) = wer.score(name, "fleurs-ru", "ru", BACKEND)
+                cells += [full["rate"], plain["rate"], full["missing"]]
+            else:
+                cells += ["", "", ""]
+            fixtures = {r["id"]: r["text"] for r in rows_of(name, "fixtures")}
+            cells.append(hits(fixtures["ru-it"]) if "ru-it" in fixtures else "")
+            cells += [wer.rate([(refs[f], fixtures[f])], "ru") if f in fixtures else "" for f in RU_FIXTURES]
+            timed = fleurs or rows_of(name, "fixtures")
+            audio, spent = sum(r["audio_s"] for r in timed), sum(r["time_s"] for r in timed)
+            cells += [f"{audio / spent:.1f}x" if spent else "", sum(r.get("longform", False) for r in timed)]
+            if len(timed):
+                print("| " + " | ".join(str(c) for c in cells) + " |")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -130,8 +198,11 @@ def main():
     r.add_argument("--sets", default="fleurs-ru")
     r.add_argument("--fixtures", type=Path, default=FIXTURES)
     r.add_argument("--limit", type=int, default=0)
+    c = sub.add_parser("score")
+    c.add_argument("--models", default="v4_rnnt,v4_ctc,v3_e2e_rnnt,v3_e2e_ctc")
+    c.add_argument("--fixtures", type=Path, default=FIXTURES)
     args = parser.parse_args()
-    run(args)
+    {"run": run, "score": score}[args.command](args)
 
 
 if __name__ == "__main__":
