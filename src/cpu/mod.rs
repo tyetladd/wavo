@@ -6,6 +6,7 @@ pub mod conformer;
 pub mod gemm;
 pub mod ops;
 pub mod transformer;
+pub mod zapformer;
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 

@@ -132,7 +132,7 @@ impl Gguf {
     }
   }
 
-  fn parse(head: Vec<u8>, len: usize, path: PathBuf) -> Result<Self> {
+  pub(crate) fn parse(head: Vec<u8>, len: usize, path: PathBuf) -> Result<Self> {
     let mut r = Reader { bytes: &head, pos: 0 };
     if r.take(4)? != b"GGUF" {
       bail!("not a GGUF file");

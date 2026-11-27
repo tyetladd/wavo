@@ -842,8 +842,8 @@ impl Model {
     }
 
     match &self.family {
-      // No GGUF key holds GigaAM's window; transcribe.cpp hardcodes the same 25 s.
-      Family::Gigaam(_) => Some(25_000),
+      // No GGUF key holds GigaAM's window: transcribe.cpp hardcodes v3's 25 s; v4's is 30 s.
+      Family::Gigaam(g) => Some(g.max_audio_ms()),
       // Its window; `transcribe` still takes any length in 30 s windows, as transcribe.cpp does.
       Family::Whisper(_) => Some(30_000),
       // transcribe.cpp advises 48.5 s; 30 s keeps fast speech under the 194-token cap.

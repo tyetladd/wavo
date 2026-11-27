@@ -9,6 +9,7 @@ mod cpu;
 pub(crate) mod decoder;
 mod encoder;
 mod frontend;
+pub(crate) mod zap;
 
 use decoder::Decoder;
 use encoder::Encoder;
@@ -31,8 +32,23 @@ enum Head {
   Ctc { blank: usize },
 }
 
+/// The encoder on the CPU: v3's Conformer or v4's Zapformer.
+enum CpuEncoder {
+  Conformer(Box<cpu::Encoder>),
+  Zapformer(Box<crate::cpu::zapformer::Zapformer>),
+}
+
+impl CpuEncoder {
+  fn run(&self, mel: &[f32]) -> Vec<f32> {
+    match self {
+      Self::Conformer(e) => e.run(mel),
+      Self::Zapformer(e) => e.run(mel),
+    }
+  }
+}
+
 pub struct Gigaam {
-  backend: Backend<Encoder, cpu::Encoder>,
+  backend: Backend<Encoder, CpuEncoder>,
   frontend: Frontend,
   head: Head,
   tok: Tokenizer,
@@ -40,6 +56,8 @@ pub struct Gigaam {
   chars: bool,
   /// Each token's text, for [`crate::hotwords`].
   texts: Vec<Vec<char>>,
+  /// v4 (Zapformer): trained on pieces of up to 30 s, not v3's 25.
+  zapformer: bool,
 }
 
 /// The encoder's checked metadata.
@@ -48,8 +66,6 @@ struct Config {
   mels: usize,
   /// RoPE base: GigaAM passes `pos_emb_max_len` (5000) as theta.
   theta: f64,
-  /// `rnnt` or `ctc`.
-  rnnt: bool,
   /// The head's last linear layer and its weight's dims.
   head: (&'static str, Vec<usize>),
 }
@@ -68,11 +84,11 @@ fn config(g: &Gguf) -> Result<Config> {
   let cfg = conformer::Config::load(g, "gigaam", Attention::Rotary, true)?;
   let d = cfg.d;
   let kind = g.get::<&str>("stt.gigaam.head_kind")?;
-  let (rnnt, head) = match kind {
-    "rnnt" => (true, ("joint.enc", vec![d, u("joint.hidden")?])),
+  let head = match kind {
+    "rnnt" => ("joint.enc", vec![d, u("joint.hidden")?]),
     "ctc" => {
       g.check("stt.gigaam.head.feat_in", &[d as u32])?;
-      (false, ("head.ctc", vec![1, d, u("head.num_classes")?]))
+      ("head.ctc", vec![1, d, u("head.num_classes")?])
     }
     _ => bail!("stt.gigaam.head_kind is {kind:?}, only \"rnnt\" and \"ctc\" are supported"),
   };
@@ -80,7 +96,6 @@ fn config(g: &Gguf) -> Result<Config> {
     conformer: cfg,
     mels: g.get::<u32>("stt.frontend.num_mels")? as usize,
     theta: u("encoder.pos_emb_max_len")? as f64,
-    rnnt,
     head,
   })
 }
@@ -100,16 +115,21 @@ fn rope(frames: usize, hd: usize, theta: f64) -> Vec<f32> {
 
 impl Gigaam {
   pub fn load(g: &Gguf, target: Target) -> Result<Self> {
-    let cfg = config(g)?;
     let u = |key: &str| g.get::<u32>(&format!("stt.gigaam.{key}")).map(|v| v as usize);
+    let zapformer = zap::is_zapformer(g)?;
+    let rnnt = match g.get::<&str>("stt.gigaam.head_kind")? {
+      "rnnt" => true,
+      "ctc" => false,
+      kind => bail!("stt.gigaam.head_kind is {kind:?}, only \"rnnt\" and \"ctc\" are supported"),
+    };
     let tok = Tokenizer::new(&g.array("tokenizer.ggml.tokens")?);
     let chars = g.get::<&str>("tokenizer.ggml.model")? == "char";
     let blank = g.get::<u32>("tokenizer.ggml.blank_token_id")? as usize;
-    let classes = if cfg.rnnt { u("joint.num_classes")? } else { u("head.num_classes")? };
+    let classes = if rnnt { u("joint.num_classes")? } else { u("head.num_classes")? };
     if tok.len() != classes || blank >= classes {
       bail!("vocabulary of {} tokens, {classes} classes, blank {blank}", tok.len());
     }
-    let head = if cfg.rnnt {
+    let head = if rnnt {
       g.check("stt.gigaam.joint.activation", &["relu"])?;
       g.check("stt.gigaam.predictor.n_layers", &[1u32])?;
       g.check("stt.gigaam.predictor.vocab", &[classes as u32])?;
@@ -118,17 +138,47 @@ impl Gigaam {
     } else {
       Head::Ctc { blank }
     };
-    let frontend = Frontend::new(g, cfg.mels)?;
-    let backend = Backend::new(
-      target,
-      |gpu| {
-        let (name, dims) = &cfg.head;
-        Encoder::new(gpu, g, cfg.conformer, cfg.mels, cfg.theta, (name, dims))
-      },
-      || cpu::Encoder::new(g, config(g)?),
-    )?;
+    let backend = if zapformer {
+      let zc = zap::Config::load(g)?;
+      let d = *zc.dims.last().unwrap();
+      let mels = g.get::<u32>("stt.frontend.num_mels")? as usize;
+      if mels != 64 {
+        bail!("GigaAM v4 takes 64 mels, not {mels}");
+      }
+      let head = if rnnt {
+        ("joint.enc", vec![d, u("joint.hidden")?])
+      } else {
+        g.check("stt.gigaam.head.feat_in", &[d as u32])?;
+        ("head.ctc", vec![1, d, classes])
+      };
+      let cpu = || -> Result<CpuEncoder> {
+        let z = crate::cpu::zapformer::Zapformer::load(g, zc.clone(), (head.0, &head.1))?;
+        Ok(CpuEncoder::Zapformer(Box::new(z)))
+      };
+      // Zapformer has no GPU or Neural Engine kernels yet: those targets run it on the CPU.
+      match target {
+        Target::External(encoder) => Backend::External(encoder),
+        _ => Backend::Cpu(Box::new(cpu()?)),
+      }
+    } else {
+      let cfg = config(g)?;
+      Backend::new(
+        target,
+        |gpu| {
+          let (name, dims) = &cfg.head;
+          Encoder::new(gpu, g, cfg.conformer, cfg.mels, cfg.theta, (name, dims))
+        },
+        || Ok(CpuEncoder::Conformer(Box::new(cpu::Encoder::new(g, config(g)?)?))),
+      )?
+    };
+    let frontend = Frontend::new(g, g.get::<u32>("stt.frontend.num_mels")? as usize)?;
     let texts = (0..tok.len()).map(|id| tok.pieces(&[id])[0].chars().collect()).collect();
-    Ok(Self { backend, frontend, head, tok, chars, texts })
+    Ok(Self { backend, frontend, head, tok, chars, texts, zapformer })
+  }
+
+  /// The longest piece the model was trained on: 25 s for v3, 30 s for v4.
+  pub fn max_audio_ms(&self) -> u32 {
+    if self.zapformer { 30_000 } else { 25_000 }
   }
 
   pub fn chars(&self) -> bool {
