@@ -12,6 +12,8 @@ use crate::gpu::{Epilogue, half};
 
 pub struct Encoder {
   mels: usize,
+  /// The subsampling convs' kernel (padding half of it).
+  subs: usize,
   theta: f64,
   conv0: Linear,
   conv2: Linear,
@@ -30,8 +32,9 @@ impl Encoder {
     Ok(Self {
       mels,
       theta: cfg.theta,
-      conv0: linear("enc.pre_encode.conv.0", &[5, mels, d])?,
-      conv2: linear("enc.pre_encode.conv.2", &[5, d, d])?,
+      subs: cfg.subs,
+      conv0: linear("enc.pre_encode.conv.0", &[cfg.subs, mels, d])?,
+      conv2: linear("enc.pre_encode.conv.2", &[cfg.subs, d, d])?,
       head: linear(name, dims)?,
       conformer: Conformer::load(g, cfg.conformer)?,
     })
@@ -44,9 +47,10 @@ impl Encoder {
     let mel_frames = mel.len() / self.mels;
     let (t1, t) = (half(mel_frames), half(half(mel_frames)));
     let mut h = vec![0.0; t1 * d];
-    gemm(&im2col(mel, mel_frames, self.mels, [5, 2, 2]), &self.conv0, &mut h, t1, Epilogue::Relu);
+    let k = [self.subs, 2, self.subs / 2];
+    gemm(&im2col(mel, mel_frames, self.mels, k), &self.conv0, &mut h, t1, Epilogue::Relu);
     let mut x = vec![0.0; t * d];
-    gemm(&im2col(&h, t1, d, [5, 2, 2]), &self.conv2, &mut x, t, Epilogue::Relu);
+    gemm(&im2col(&h, t1, d, k), &self.conv2, &mut x, t, Epilogue::Relu);
     let x = self.conformer.run(x, t, &super::rope(t, hd, self.theta));
     let mut out = vec![0.0; t * self.head.n];
     gemm(&x, &self.head, &mut out, t, Epilogue::Bias);

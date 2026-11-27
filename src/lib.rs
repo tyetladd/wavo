@@ -287,6 +287,7 @@ use ane::Target;
 use error::bail;
 pub use error::{Error, Result};
 pub use external::Encoder;
+pub use gigaam::vad::Vad;
 pub use gpu::{Api, Device, DeviceKind, Kernels};
 pub use hotwords::Hotwords;
 pub use speakers::{Turn, Utterance};

@@ -9,6 +9,7 @@ mod cpu;
 pub(crate) mod decoder;
 mod encoder;
 mod frontend;
+pub mod vad;
 pub(crate) mod zap;
 
 use decoder::Decoder;
@@ -63,6 +64,8 @@ pub struct Gigaam {
 /// The encoder's checked metadata.
 struct Config {
   conformer: conformer::Config,
+  /// The subsampling convs' kernel: 5, or 3 for the VAD.
+  subs: usize,
   mels: usize,
   /// RoPE base: GigaAM passes `pos_emb_max_len` (5000) as theta.
   theta: f64,
@@ -74,7 +77,8 @@ fn config(g: &Gguf) -> Result<Config> {
   g.check("general.architecture", &["gigaam"])?;
   g.check("stt.gigaam.encoder.self_attention_model", &["rotary"])?;
   g.check("tokenizer.ggml.model", &["bpe", "char"])?;
-  g.check("stt.gigaam.encoder.subs_kernel_size", &[5u32])?;
+  // 5 for GigaAM's ASR models; 3 for Sber's VAD, which runs on the CPU only.
+  g.check("stt.gigaam.encoder.subs_kernel_size", &[5u32, 3])?;
   g.check("stt.gigaam.encoder.subsampling_factor", &[4u32])?;
   g.check("stt.frontend.sample_rate", &[16000u32])?;
   g.check("stt.frontend.n_fft", &[frontend::N_FFT as u32])?;
@@ -94,6 +98,7 @@ fn config(g: &Gguf) -> Result<Config> {
   };
   Ok(Config {
     conformer: cfg,
+    subs: g.get::<u32>("stt.gigaam.encoder.subs_kernel_size")? as usize,
     mels: g.get::<u32>("stt.frontend.num_mels")? as usize,
     theta: u("encoder.pos_emb_max_len")? as f64,
     head,
@@ -165,6 +170,9 @@ impl Gigaam {
       Backend::new(
         target,
         |gpu| {
+          if cfg.subs != 5 {
+            bail!("a subsampling kernel of {} runs on the CPU only", cfg.subs);
+          }
           let (name, dims) = &cfg.head;
           Encoder::new(gpu, g, cfg.conformer, cfg.mels, cfg.theta, (name, dims))
         },
