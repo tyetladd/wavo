@@ -514,4 +514,24 @@ mod tests {
   fn matches_the_reference_head() {
     compare("v4_ctc", "gigaam-v4-e2e-ctc-F32.gguf", 5e-2);
   }
+
+  /// Silence and audio too short for a frame don't panic, and RNN-T gives no text (`WAVO_TEST_ZAP`
+  /// with the Q8 files). CTC writes `Д.` for a second or more of digital zeros: Sber's own code
+  /// does too (and v3 e2e-ctc doesn't), so the app must keep silence from it.
+  #[test]
+  #[ignore]
+  fn v4_gives_nothing_for_silence() {
+    let root = PathBuf::from(std::env::var("WAVO_TEST_ZAP").expect("WAVO_TEST_ZAP"));
+    for name in ["gigaam-v4-e2e-rnnt-Q8_0.gguf", "gigaam-v4-e2e-ctc-Q8_0.gguf"] {
+      let model = crate::Model::load_with(root.join(name), crate::Backend::Cpu).unwrap();
+      for samples in [0, 800, 16_000] {
+        let text = model.transcribe(&vec![0.0; samples]).unwrap().text;
+        if name.contains("rnnt") || samples < 16_000 {
+          assert_eq!(text.trim(), "", "{name}, {samples} samples of silence");
+        } else {
+          assert!(text.trim().chars().count() <= 2, "{name}, {samples} samples of silence: {text}");
+        }
+      }
+    }
+  }
 }

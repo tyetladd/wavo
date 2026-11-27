@@ -177,8 +177,11 @@ def score(args):
     print("| " + " | ".join(head) + " |")
     print("|" + "---|" * len(head))
     refs = {id: text for id, _, text in fixture_clips(args.fixtures)}
+    global BACKEND
+    BACKEND = args.backend
     for model in args.models.split(","):
-        for name in (f"ref-{model}", f"ref-{model}+dict"):
+        names = (f"ref-{model}", f"ref-{model}+dict") if BACKEND == "reference" else (model, f"{model}+dict")
+        for name in names:
             cells = [name]
             fleurs = rows_of(name, "fleurs-ru")
             if fleurs:
@@ -244,6 +247,27 @@ def dump(args):
         h.remove()
 
 
+def import_bench(args):
+    """wavoscribe's `core/examples/bench` lines (`<file>\t<took ms>\t<audio ms>\t<text>`) as
+    wer.py texts, under `texts_of(args.backend, args.name, args.set)`, to score with the reference."""
+    out = wer.texts_of(args.backend, args.name, args.set)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    rows = 0
+    with open(out, "w", encoding="utf-8") as f:
+        for line in args.tsv.read_text(encoding="utf-8").splitlines():
+            parts = line.split("\t")
+            if line.startswith("#") or len(parts) < 3:
+                continue
+            took, audio = float(parts[1]) / 1000, float(parts[2]) / 1000
+            text = parts[3] if len(parts) > 3 else ""
+            file = Path(parts[0])
+            id = file.stem if args.set == "fixtures" else file.name  # as fixture_clips and wer.clips name them
+            row = {"id": id, "text": text, "audio_s": audio, "time_s": took}
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            rows += 1
+    print(f"{out}: {rows} rows")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -255,12 +279,18 @@ def main():
     c = sub.add_parser("score")
     c.add_argument("--models", default="v4_rnnt,v4_ctc,v3_e2e_rnnt,v3_e2e_ctc")
     c.add_argument("--fixtures", type=Path, default=FIXTURES)
+    c.add_argument("--backend", default="reference")
+    i = sub.add_parser("import-bench")
+    i.add_argument("--tsv", type=Path, required=True)
+    i.add_argument("--name", required=True)
+    i.add_argument("--set", default="fleurs-ru")
+    i.add_argument("--backend", default="wavo-cpu")
     d = sub.add_parser("dump")
     d.add_argument("--model", default="v4_rnnt")
     d.add_argument("--out", type=Path, default=wer.WORK.parent / "zap")
     d.add_argument("audio", type=Path, nargs="+")
     args = parser.parse_args()
-    {"run": run, "score": score, "dump": dump}[args.command](args)
+    {"run": run, "score": score, "dump": dump, "import-bench": import_bench}[args.command](args)
 
 
 if __name__ == "__main__":
