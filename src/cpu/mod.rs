@@ -8,6 +8,7 @@ pub mod ops;
 pub mod transformer;
 pub mod zapformer;
 
+use std::cell::Cell;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use half::f16;
@@ -77,11 +78,31 @@ pub fn device() -> &'static Device {
   })
 }
 
+thread_local! {
+  /// [with_threads]'s limit for this thread's kernels.
+  static LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
 /// Threads for the encoders' kernels: the CPUs this process may run on (`taskset` and cgroup
-/// limits count).
+/// limits count), or fewer inside [with_threads].
 pub fn threads() -> usize {
   static THREADS: OnceLock<usize> = OnceLock::new();
-  *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+  let all = *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+  all.min(LIMIT.get())
+}
+
+/// `f` with the encoders' kernels it runs on at most `n` threads, this one included. A small model
+/// on a short piece is faster on one: spawning a thread per CPU for each kernel costs more than the
+/// work, five times as much for Sber's VAD on 4 s on a Galaxy S20.
+pub fn with_threads<T>(n: usize, f: impl FnOnce() -> T) -> T {
+  struct Restore(usize);
+  impl Drop for Restore {
+    fn drop(&mut self) {
+      LIMIT.set(self.0);
+    }
+  }
+  let _restore = Restore(LIMIT.replace(n.max(1)));
+  f()
 }
 
 /// `f(scratch, item)` for each item, on `threads` scoped threads (no more than there can be
@@ -503,6 +524,21 @@ mod tests {
   use half::f16;
 
   use crate::gguf::{Gguf, Type};
+
+  #[test]
+  fn with_threads_limits_this_thread_and_restores_it() {
+    use super::{threads, with_threads};
+    let all = threads();
+    assert_eq!(with_threads(1, threads), 1);
+    assert_eq!(with_threads(0, threads), 1);
+    assert_eq!(with_threads(usize::MAX, threads), all);
+    assert_eq!(threads(), all);
+    // Restored after a panic too.
+    let _ = std::panic::catch_unwind(|| with_threads(1, || panic!("kernel")));
+    assert_eq!(threads(), all);
+    // Another thread doesn't see it.
+    with_threads(1, || assert_eq!(std::thread::spawn(threads).join().unwrap(), all));
+  }
 
   #[test]
   fn matmul_matches_dot() {

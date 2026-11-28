@@ -284,6 +284,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 use ane::Target;
+pub use cpu::with_threads;
 use error::bail;
 pub use error::{Error, Result};
 pub use external::Encoder;
