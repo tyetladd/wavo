@@ -139,7 +139,11 @@ impl Gigaam {
       g.check("stt.gigaam.predictor.n_layers", &[1u32])?;
       g.check("stt.gigaam.predictor.vocab", &[classes as u32])?;
       let joint = u("joint.hidden")?;
-      Head::Rnnt(Box::new(Decoder::new(g, u("predictor.hidden")?, joint, classes, blank)?))
+      // Measured on v4 only.
+      let penalty = if zapformer { decoder::Penalty::V4 } else { decoder::Penalty::default() };
+      let hidden = u("predictor.hidden")?;
+      let kinds = (0..tok.len()).map(|id| decoder::Kind::of(&tok.pieces(&[id])[0])).collect();
+      Head::Rnnt(Box::new(Decoder::new(g, hidden, joint, classes, blank, penalty, kinds)?))
     } else {
       Head::Ctc { blank }
     };

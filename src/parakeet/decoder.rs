@@ -115,6 +115,8 @@ impl Decoder {
   ) -> Vec<(u32, u32)> {
     let steps = crate::hotwords::Steps {
       blank: self.blank,
+      penalty: Default::default(),
+      kinds: &[],
       durations: &self.durations,
       max_symbols: self.max_symbols,
     };

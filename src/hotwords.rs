@@ -377,6 +377,10 @@ pub(crate) trait Transducer {
 /// least one. At most `max_symbols` tokens are emitted on one frame, as greedy decoding does.
 pub(crate) struct Steps<'a> {
   pub blank: usize,
+  /// Taken off blank as greedy decoding does.
+  pub penalty: crate::gigaam::decoder::Penalty,
+  /// The tokens' kinds, for `penalty`; empty without one.
+  pub kinds: &'a [crate::gigaam::decoder::Kind],
   pub durations: &'a [usize],
   pub max_symbols: usize,
 }
@@ -443,6 +447,8 @@ struct Node {
   token: u32,
   ctx: Ctx,
   bonus: f32,
+  /// It ends in a number, for [`Steps::penalty`].
+  number: bool,
 }
 
 /// The hypotheses of one frame, as [`ctc`] keeps them: one per prefix (the likelier; the
@@ -504,7 +510,8 @@ pub(crate) fn transducer<T: Transducer>(
   let blank = steps.blank;
   let longest = texts.iter().map(Vec::len).max().unwrap_or(0);
   let prune = PRUNE.max(boost * longest as f32);
-  let mut nodes = vec![Node { parent: ROOT, token: ROOT, ctx: Ctx::START, bonus: 0.0 }];
+  let mut nodes =
+    vec![Node { parent: ROOT, token: ROOT, ctx: Ctx::START, bonus: 0.0, number: false }];
   let mut children: std::collections::HashMap<(u32, u32), u32> = Default::default();
   let mut buckets: Vec<Vec<Path<T::State>>> = (0..=frames).map(|_| Vec::new()).collect();
   let start = Pred::Ready(std::rc::Rc::new(model.start()));
@@ -531,7 +538,12 @@ pub(crate) fn transducer<T: Transducer>(
         .collect();
       let scores = model.joint(t, &preds);
       let mut stay = Vec::new();
-      for (p, (tokens, durations)) in paths.iter().zip(scores) {
+      for (p, (mut tokens, durations)) in paths.iter().zip(scores) {
+        if steps.penalty != Default::default() {
+          let other = argmax_but(&tokens, blank);
+          let number = steps.kinds[other].in_number(nodes[p.prefix as usize].number);
+          lower(&mut tokens, blank, steps.penalty.at(t, p.prefix != 0, p.symbols, number));
+        }
         let (duration, d) = match durations.is_empty() {
           true => (None, 0.0),
           false => {
@@ -587,7 +599,9 @@ pub(crate) fn transducer<T: Transducer>(
           }
           if c == choice || (word && tokens[c] + (bonus - parent.bonus) > max - reach) {
             children.entry((p.prefix, c as u32)).or_insert_with(|| {
-              nodes.push(Node { parent: p.prefix, token: c as u32, ctx, bonus });
+              let after = nodes[p.prefix as usize].number;
+              let number = steps.kinds.get(c).is_some_and(|k| k.in_number(after));
+              nodes.push(Node { parent: p.prefix, token: c as u32, ctx, bonus, number });
               (nodes.len() - 1) as u32
             });
             order.push(c);
@@ -641,6 +655,12 @@ pub(crate) fn transducer<T: Transducer>(
   lone_spaces(&tokens, texts).map(|i| out[i]).collect()
 }
 
+/// The index of the first maximum but for `not`.
+fn argmax_but(v: &[f32], not: usize) -> usize {
+  let others = (0..v.len()).filter(|&i| i != not);
+  others.reduce(|best, i| if v[i] > v[best] { i } else { best }).unwrap_or(not)
+}
+
 /// The index of the first maximum.
 fn argmax(v: &[f32]) -> usize {
   let mut best = 0;
@@ -650,6 +670,17 @@ fn argmax(v: &[f32]) -> usize {
     }
   }
   best
+}
+
+/// The log probabilities `tokens` as if blank's logit had been `penalty` lower.
+fn lower(tokens: &mut [f32], blank: usize, penalty: f32) {
+  if penalty == 0.0 {
+    return;
+  }
+  let p = tokens[blank].exp();
+  let shift = (1.0 - p + p * (-penalty).exp()).ln();
+  tokens[blank] -= penalty;
+  tokens.iter_mut().for_each(|x| *x -= shift);
 }
 
 /// `logits` as log probabilities.
@@ -878,7 +909,13 @@ mod tests {
   fn run(script: &Script, frames: usize, words: &[&str]) -> String {
     let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
     let durations = [0, 1, 2];
-    let steps = Steps { blank: 0, durations: &durations[..script.durations], max_symbols: 10 };
+    let steps = Steps {
+      blank: 0,
+      penalty: Default::default(),
+      kinds: &[],
+      durations: &durations[..script.durations],
+      max_symbols: 10,
+    };
     let ids = transducer(script, frames, &steps, &texts(), &Trie::new(&words), 1.5, 8);
     ids
       .iter()
@@ -910,6 +947,16 @@ mod tests {
       // A word in reach but not said (`▁куб` of `кубок`), and one out of reach, change nothing.
       assert_eq!(run(&model, 4, &["кубок", "паровоз"]), "доктор мир", "{durations} durations");
     }
+  }
+
+  #[test]
+  fn lowering_blank_is_lowering_its_logit() {
+    let logits = [4.0, 3.5, -1.0];
+    let (mut got, mut want) = (logits, [3.0, 3.5, -1.0]);
+    log_softmax(&mut got);
+    lower(&mut got, 0, 1.0);
+    log_softmax(&mut want);
+    assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{got:?} {want:?}");
   }
 
   #[test]
