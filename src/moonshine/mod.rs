@@ -7,7 +7,6 @@
 
 mod cpu;
 mod encoder;
-mod repeat;
 
 use std::sync::{Mutex, PoisonError};
 
@@ -20,7 +19,7 @@ use crate::gguf::Gguf;
 use crate::gpu::{Buffer, Gpu, Groups, Pass};
 use crate::sentencepiece::{self, Tokenizer};
 use crate::transformer::{self, Decoder, Steps};
-use crate::{Token, Transcript};
+use crate::{Token, Transcript, repeat};
 
 pub struct Moonshine {
   tok: Tokenizer,

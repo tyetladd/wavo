@@ -105,7 +105,8 @@ fn check_languages(name: &str, model: &wavo::Model) {
       assert_eq!((ranked[0].code.as_str(), ranked[0].probability), (only.as_str(), 1.0));
       assert_eq!(language.as_deref(), Some(only.as_str()), "{name}: language");
     }
-    _ if model.takes_language() => {
+    // Cohere takes a language but can't say which it heard.
+    _ if model.takes_language() && !name.starts_with("cohere") => {
       let sum: f32 = ranked.iter().map(|l| l.probability).sum();
       assert!(ranked.len() == codes.len() && (sum - 1.0).abs() < 1e-3, "{name}: sum {sum}");
     }
@@ -745,6 +746,23 @@ fn moonshine_base() {
   too_long("moonshine-base", "dots");
 }
 
+const COHERE: &[&str] = &[
+  "ar-short+lang=ar",
+  "ja-short+lang=ja",
+  "jfk",
+  "ko-short+lang=ko",
+  "vi-short+lang=vi",
+  "zh-short",
+  "zh-short+lang=zh",
+];
+
+// Text only: the reference times words on frames of 10 ms, wavo tokens on the CTC head's of 80.
+#[test]
+fn cohere_transcribe_2_nano() {
+  check("cohere-transcribe-2.0-nano", COHERE);
+  too_long("cohere-transcribe-2.0-nano", "whole-earth");
+}
+
 // The blocks are wavo's own turns on the M5's GPU, not parakeet.cpp's: wavo chunks the audio as the
 // model card's offline config does (30.4 s ahead), parakeet.cpp as the GGUF does (21.12 s, nothing
 // ahead), which lowers AMI's DER and puts dots-full 214 to 218 of its 21585 speech frames from
@@ -837,6 +855,11 @@ fn moonshine_tiny_cpu() {
 #[test]
 fn moonshine_base_cpu() {
   check_on("moonshine-base", wavo::Backend::Cpu, ENGLISH);
+}
+
+#[test]
+fn cohere_transcribe_2_nano_cpu() {
+  check_on("cohere-transcribe-2.0-nano", wavo::Backend::Cpu, COHERE);
 }
 
 /// `Model::load_external`: wavo hands the encoder its mel `[frames][mels]`, decodes what comes

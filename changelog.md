@@ -1,3 +1,13 @@
+## unreleased
+
+### Features
+
+- Added the `cohere-nano` model, Cohere Transcribe 2 Nano: 14 languages, Chinese, Japanese, Korean, Vietnamese and Arabic among them, on the CPU
+
+### Fixes
+
+- Fixed spaces between the pieces of long Chinese and Japanese audio
+
 ## v0.6.0 – 2026-11-18
 
 ### Features

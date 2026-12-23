@@ -13,14 +13,16 @@
 //! Speech-to-text on the GPU or a Mac's Neural Engine, in pure Rust.
 //!
 //! wavo runs the open ASR models that [transcribe.cpp] publishes as GGUF files on Hugging Face:
-//! NVIDIA's Parakeet, Sber's GigaAM, OpenAI's Whisper and Useful Sensors' Moonshine, with the same
-//! text and timestamps as transcribe.cpp, and NVIDIA's Nemotron 3 Diarization, which tells who
-//! speaks when ([below](#speakers)). The encoder runs on the GPU through wgpu (Metal on Apple
-//! Silicon, Vulkan on Linux and Windows, DX12 on Windows without a Vulkan driver) with wavo's own
-//! kernels, on the CPU with its own SIMD kernels, or for Parakeet and GigaAM on the Neural Engine
-//! of an Apple Silicon Mac through Core ML ([below](#neural-engine)); the audio frontend runs on
-//! the CPU, and so does the decoder except Whisper's and Moonshine's on the GPU. It builds with a
-//! plain `cargo build`: no C++ toolchain, Python or ONNX Runtime.
+//! NVIDIA's Parakeet, Sber's GigaAM, OpenAI's Whisper, Useful Sensors' Moonshine and
+//! Cohere Transcribe 2 Nano, with the same text and timestamps as transcribe.cpp, and NVIDIA's
+//! Nemotron 3 Diarization, which tells who speaks when ([below](#speakers)). The encoder runs on
+//! the GPU through wgpu (Metal on Apple Silicon, Vulkan on Linux and Windows, DX12 on Windows
+//! without a Vulkan driver) with wavo's own kernels, on the CPU with its own SIMD kernels, or for
+//! Parakeet and GigaAM on the Neural Engine of an Apple Silicon Mac through Core ML
+//! ([below](#neural-engine)); the audio frontend runs on the CPU, and so does the decoder except
+//! Whisper's and Moonshine's on the GPU. Cohere's model runs on the CPU alone so far, whichever
+//! backend is asked for. wavo builds with a plain `cargo build`: no C++ toolchain, Python or ONNX
+//! Runtime.
 //!
 //! [transcribe.cpp]: https://github.com/handy-computer/transcribe.cpp
 //!
@@ -66,6 +68,7 @@
 //! | `breeze-asr-25` | `Breeze-ASR-25` | 1.67 GB | Taiwanese Mandarin and English | cased, punctuated |
 //! | `moonshine-tiny` | `moonshine-tiny` | 0.04 GB | English | cased, punctuated |
 //! | `moonshine-base` | `moonshine-base` | 0.08 GB | English | cased, punctuated |
+//! | `cohere-nano` | `cohere-transcribe-2.0-nano` | 0.53 GB | 14 languages | cased, punctuated |
 //! | `nemotron-diarization` | `Nemotron-3-Diarization` | 0.11 GB | any language | speaker turns |
 //!
 //! A model `<full name>` lives in the Hugging Face repository `<owner>/<full name>-gguf` as
@@ -106,13 +109,13 @@
 //! # Long audio
 //!
 //! Models are trained on pieces of up to [`Model::max_audio_ms`]: 25 s for GigaAM, 30 s for
-//! Whisper and Moonshine. Past that, `transcribe` loses accuracy, and GigaAM and Moonshine return
-//! [`Error::AudioTooLong`] past 1.5 times it; Whisper runs its own 30 s windows and Parakeet takes
-//! any length in one pass; on the Neural Engine, `transcribe` splits audio past its fixed 15 s
-//! window at pauses itself. [`Model::transcribe_long`] takes audio of any length: it cuts it at its
-//! quietest moments with [`split`] into pieces of up to the model's window (60 s for Parakeet, or
-//! [`Options::window_ms`]), transcribes each, and joins the transcripts with token times from the
-//! start of the audio. After each piece it passes a [`Piece`] to a callback, which can show
+//! Whisper, Moonshine and Cohere. Past that, `transcribe` loses accuracy, and all but Whisper
+//! return [`Error::AudioTooLong`] past 1.5 times it; Whisper runs its own 30 s windows and Parakeet
+//! takes any length in one pass; on the Neural Engine, `transcribe` splits audio past its fixed 15
+//! s window at pauses itself. [`Model::transcribe_long`] takes audio of any length: it cuts it at
+//! its quietest moments with [`split`] into pieces of up to the model's window (60 s for Parakeet,
+//! or [`Options::window_ms`]), transcribes each, and joins the transcripts with token times from
+//! the start of the audio. After each piece it passes a [`Piece`] to a callback, which can show
 //! progress or the text so far, and cancel the rest by returning [`ControlFlow::Break`]:
 //!
 //! ```no_run
@@ -259,6 +262,7 @@
 #![warn(missing_docs)]
 
 mod ane;
+mod cohere;
 mod conformer;
 mod cpu;
 mod error;
@@ -273,6 +277,7 @@ mod hotwords;
 pub mod hub;
 mod moonshine;
 mod parakeet;
+mod repeat;
 mod sentencepiece;
 mod sortformer;
 mod speakers;
@@ -363,6 +368,7 @@ enum Family {
   Parakeet(Box<parakeet::Parakeet>),
   Whisper(Box<whisper::Whisper>),
   Moonshine(Box<moonshine::Moonshine>),
+  Cohere(Box<cohere::Cohere>),
 }
 
 /// A piece of the audio that [`Model::transcribe_long`] has transcribed, passed to its callback.
@@ -422,6 +428,7 @@ pub struct Options {
   /// as Arabic for Hebrew or Russian for Ukrainian. Told a language other than the speech's,
   /// Whisper writes that language anyway, often as a rough translation. A model of one language
   /// (GigaAM, Parakeet v2, Moonshine, Whisper `.en`) takes its own code and runs as without it.
+  /// Cohere takes any of its 14 languages, and never says which one it heard by itself.
   /// Parakeet v3 has no way to be told a language, so any code fails with it, as does a code the
   /// model doesn't list: see [`Error::Language`]. [`Model::languages`] lists the codes and
   /// [`Model::takes_language`] says whether the model takes one at all.
@@ -430,7 +437,7 @@ pub struct Options {
   /// [`split`]. `None`, the default, takes the model's [`max_audio_ms`](Model::max_audio_ms), or
   /// 60 000 for Parakeet, which has none. Below 5000 counts as 5000; `u32::MAX` runs the whole
   /// audio in one piece, as `transcribe_with` does. On the Neural Engine the pieces never pass its
-  /// 15 s window. GigaAM and Moonshine fail on pieces past 1.5 times their window: see
+  /// 15 s window. GigaAM, Moonshine and Cohere fail on pieces past 1.5 times their window: see
   /// [`Error::AudioTooLong`]. `transcribe_with` ignores it.
   pub window_ms: Option<u32>,
   /// Words the decoder favours over what it would write otherwise: see [`Hotwords`]. `None`,
@@ -455,7 +462,8 @@ pub struct Token {
   /// between them starts the piece of the next one's first token, unless that token is a space.
   pub piece: String,
   /// Start time in milliseconds from the start of the audio: the encoder frame where the token
-  /// was emitted times the frame length (40 ms for GigaAM, 80 ms for Parakeet); for Whisper the
+  /// was emitted times the frame length (40 ms for GigaAM, 80 ms for Parakeet and
+  /// Cohere); for Whisper the
   /// start of its segment; 0 for Moonshine, which has no timestamps.
   pub start_ms: u32,
 }
@@ -555,8 +563,8 @@ impl Model {
   ///
   /// - [`Error::Io`]: the file can't be read.
   /// - [`Error::Model`]: not a GGUF, an architecture other than `gigaam`, `parakeet`, `whisper` and
-  ///   `moonshine` (a diarization model is for [`Diarizer::load`]), or a missing or mismatched
-  ///   tensor or metadata key.
+  ///   `moonshine`, `cohere_v2` (a diarization model is for [`Diarizer::load`]), or a missing or
+  ///   mismatched tensor or metadata key.
   /// - [`Error::Adapter`], [`Error::Device`]: no GPU, or not one the model can run on.
   ///
   /// # Examples
@@ -621,17 +629,19 @@ impl Model {
       "parakeet" => Family::Parakeet(Box::new(parakeet::Parakeet::load(&g, target)?)),
       "whisper" => Family::Whisper(Box::new(whisper::Whisper::load(&g, target)?)),
       "moonshine" => Family::Moonshine(Box::new(moonshine::Moonshine::load(&g, target)?)),
+      "cohere_v2" => Family::Cohere(Box::new(cohere::Cohere::load(&g, target)?)),
       arch => bail!(
-        "general.architecture is {arch:?}, only gigaam, parakeet, whisper and moonshine are supported"
+        "general.architecture is {arch:?}, only gigaam, parakeet, whisper, moonshine and cohere_v2 are supported"
       ),
     };
     Ok(Self { family, languages })
   }
 
-  /// Loads a GigaAM, Parakeet, Whisper or Moonshine model with its encoder in another runtime:
-  /// `encoder` runs the encoder (see [`Encoder`] for what it computes), and wavo the frontend, the
-  /// decoder, the tokenizer and everything [`transcribe_long`](Self::transcribe_long) does around
-  /// them. The file's own encoder weights stay unread. [`device`](Self::device) is the encoder's.
+  /// Loads a GigaAM, Parakeet, Whisper, Moonshine or Cohere model with its encoder in another
+  /// runtime: `encoder` runs the encoder (see [`Encoder`] for what it computes), and wavo the
+  /// frontend, the decoder, the tokenizer and everything [`transcribe_long`](Self::transcribe_long)
+  /// does around them. The file's own encoder weights stay unread. [`device`](Self::device) is the
+  /// encoder's.
   ///
   /// # Errors
   ///
@@ -680,8 +690,12 @@ impl Model {
         let model = moonshine::Moonshine::load(&g, Target::External(encoder))?;
         Ok(Self { family: Family::Moonshine(Box::new(model)), languages })
       }
+      "cohere_v2" => {
+        let model = cohere::Cohere::load(&g, Target::External(encoder))?;
+        Ok(Self { family: Family::Cohere(Box::new(model)), languages })
+      }
       arch => bail!(
-        "general.architecture is {arch:?}: only gigaam, parakeet, whisper and moonshine take an outside encoder"
+        "general.architecture is {arch:?}: only gigaam, parakeet, whisper, moonshine and cohere_v2 take an outside encoder"
       ),
     }
   }
@@ -697,8 +711,8 @@ impl Model {
   ///
   /// # Errors
   ///
-  /// - [`Error::AudioTooLong`]: GigaAM or Moonshine on the GPU, and the audio is longer than 1.5
-  ///   times [`max_audio_ms`](Self::max_audio_ms) (37.5 s for GigaAM, 45 s for Moonshine).
+  /// - [`Error::AudioTooLong`]: GigaAM, Moonshine or Cohere, and the audio is longer than 1.5 times
+  ///   [`max_audio_ms`](Self::max_audio_ms) (37.5 s for GigaAM, 45 s for the others).
   /// - The GPU failed: [`Error::Gpu`], [`Error::Poll`], [`Error::Readback`] or [`Error::Map`]; or
   ///   Core ML did: [`Error::NeuralEngine`].
   ///
@@ -745,7 +759,7 @@ impl Model {
     // One pass over the whole audio: a little past the window still matches the reference (the
     // 34-35 s fixtures), from ~45 s the tail is dropped or made up, and much longer audio
     // overruns the GPU's 65 535 workgroups per dispatch.
-    if let (Family::Gigaam(_) | Family::Moonshine(_), Some(window)) =
+    if let (Family::Gigaam(_) | Family::Moonshine(_) | Family::Cohere(_), Some(window)) =
       (&self.family, self.max_audio_ms())
       && pcm.len() > window as usize * 3 / 2 * 16
     {
@@ -762,6 +776,11 @@ impl Model {
         t
       }
       Family::Moonshine(m) => m.transcribe(pcm)?,
+      Family::Cohere(m) => {
+        let mut t = m.transcribe(pcm, language)?;
+        t.language = language.map(|i| self.languages[i].clone());
+        t
+      }
     };
 
     if let (None, [only]) = (&transcript.language, &self.languages[..]) {
@@ -833,9 +852,9 @@ impl Model {
 
   /// The longest audio, in milliseconds, the model takes in one piece: 15 000 on the Neural
   /// Engine, its fixed window; else the length it was trained on, 25 000 for GigaAM and 30 000 for
-  /// Whisper and Moonshine. [`transcribe_long`](Self::transcribe_long) splits long audio into
-  /// pieces of up to this length: Whisper runs longer audio in windows of it, the Neural Engine
-  /// splits it at pauses, GigaAM and Moonshine on the GPU lose text past it and
+  /// Whisper, Moonshine and Cohere. [`transcribe_long`](Self::transcribe_long) splits long audio
+  /// into pieces of up to this length: Whisper runs longer audio in windows of it, the Neural
+  /// Engine splits it at pauses, GigaAM and Moonshine on the GPU lose text past it and
   /// [`transcribe`](Self::transcribe) rejects 1.5 times it. `None` for Parakeet on the GPU, which
   /// has no such window.
   pub fn max_audio_ms(&self) -> Option<u32> {
@@ -850,6 +869,8 @@ impl Model {
       Family::Whisper(_) => Some(30_000),
       // transcribe.cpp advises 48.5 s; 30 s keeps fast speech under the 194-token cap.
       Family::Moonshine(_) => Some(30_000),
+      // transcribe.cpp runs up to 30 s in one pass and cuts longer audio at quiet moments.
+      Family::Cohere(_) => Some(30_000),
       Family::Parakeet(_) => None,
     }
   }
@@ -920,7 +941,11 @@ impl Model {
   ) -> Result<Transcript> {
     let ranges = split(pcm, window_ms);
     let (count, mut out) = (ranges.len(), Transcript::default());
-    let chars = matches!(&self.family, Family::Gigaam(m) if m.chars());
+    let join = match &self.family {
+      Family::Gigaam(m) if m.chars() => split::Join::Chars,
+      Family::Cohere(_) => split::Join::Script,
+      _ => split::Join::Space,
+    };
     // Samples per language among the pieces with text.
     let mut heard: Vec<(String, usize)> = Vec::new();
     for (index, r) in ranges.into_iter().enumerate() {
@@ -943,7 +968,7 @@ impl Model {
         }
       }
 
-      split::append(&mut out, transcript, chars);
+      split::append(&mut out, transcript, join);
     }
 
     // The first of the most heard.
@@ -974,7 +999,7 @@ impl Model {
   }
 
   /// Whether [`Options::language`] may be set, to one of [`languages`](Self::languages): true for
-  /// multilingual Whisper models, which then transcribe in that language, and for models of one
+  /// multilingual Whisper models and Cohere's, which then transcribe in it, and for models of one
   /// language, which take their own code and run as without it. False for models that detect
   /// among several languages themselves and can't be told one (Parakeet v3 and ultra): every code
   /// fails there with [`Error::Language`], so leave the option `None`.
@@ -994,7 +1019,8 @@ impl Model {
   }
 
   /// Whether [`Options::hotwords`] changes how the model decodes: true for GigaAM (CTC and
-  /// RNN-T) and Parakeet (TDT), false for the others (Whisper, Moonshine), which ignore them.
+  /// RNN-T) and Parakeet (TDT), false for the others (Whisper, Moonshine, Cohere), which ignore
+  /// them.
   ///
   /// # Examples
   ///
@@ -1013,7 +1039,11 @@ impl Model {
 
   /// Whether the model has a token per language to be told one with: multilingual Whisper.
   fn language_tokens(&self) -> bool {
-    matches!(&self.family, Family::Whisper(m) if m.multilingual())
+    match &self.family {
+      Family::Whisper(m) => m.multilingual(),
+      Family::Cohere(_) => true,
+      _ => false,
+    }
   }
 
   fn on_ane(&self) -> bool {
@@ -1050,14 +1080,15 @@ impl Model {
       Family::Parakeet(m) => m.device(),
       Family::Whisper(m) => m.device(),
       Family::Moonshine(m) => m.device(),
+      Family::Cohere(m) => m.device(),
     }
   }
 
   /// Prepares a model file for the Neural Engine, so that [`Model::load`] runs it there: writes
   /// its encoder as a Core ML program, has Core ML compile it, and loads it once. Returns `true`
   /// when the file is prepared, `false` when there is nothing to do: a family that runs on the
-  /// GPU only (Whisper, Moonshine), or a machine without a Neural Engine (not macOS, macOS before
-  /// 15, an Intel Mac, a virtual machine).
+  /// GPU or the CPU only (Whisper, Moonshine, Cohere), or a machine without a Neural Engine (not
+  /// macOS, macOS before 15, an Intel Mac, a virtual machine).
   ///
   /// It blocks for 15–40 s the first time, mostly while the system compiles the program for the
   /// Neural Engine: run it on a thread of your own, as `Hub::pull` (the `hub` feature), which calls

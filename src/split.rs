@@ -64,13 +64,34 @@ pub fn split(pcm: &[f32], max_ms: u32) -> Vec<Range<usize>> {
   out
 }
 
+/// How the texts of two pieces are joined.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Join {
+  /// With a space.
+  Space,
+  /// With a space that also starts the next piece's first token, unless that is a space: a
+  /// character vocabulary, whose words have no `▁`.
+  Chars,
+  /// With a space, but nothing between two characters of a script written without them.
+  Script,
+}
+
+/// Whether `c` belongs to Chinese or Japanese text, its full-width punctuation included.
+fn unspaced(c: char) -> bool {
+  matches!(c, '\u{3000}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{3400}'..='\u{4DBF}'
+    | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FFEF}'
+    | '\u{20000}'..='\u{3FFFF}')
+}
+
 /// Appends the transcript of the next piece, its token times already from the start of the
-/// audio: texts joined with a space, an empty one skipped. With a character vocabulary (`chars`),
-/// whose words have no `▁`, the space also starts the piece's first token unless it is a space.
-pub(crate) fn append(out: &mut Transcript, mut part: Transcript, chars: bool) {
-  if !part.text.is_empty() && !out.text.is_empty() {
+/// audio: texts joined as `join` says, an empty one skipped.
+pub(crate) fn append(out: &mut Transcript, mut part: Transcript, join: Join) {
+  let glued = join == Join::Script
+    && out.text.chars().last().is_some_and(unspaced)
+    && part.text.chars().next().is_some_and(unspaced);
+  if !part.text.is_empty() && !out.text.is_empty() && !glued {
     out.text.push(' ');
-    if let (true, Some(first)) = (chars, part.tokens.first_mut())
+    if let (Join::Chars, Some(first)) = (join, part.tokens.first_mut())
       && !first.piece.starts_with(' ')
     {
       first.piece.insert(0, ' ');
@@ -176,9 +197,9 @@ mod tests {
         .collect(),
       language: None,
     };
-    let join = |chars, parts: &[(&str, &[&str])]| {
+    let join = |join, parts: &[(&str, &[&str])]| {
       let mut t = Transcript::default();
-      parts.iter().for_each(|&(text, pieces)| append(&mut t, part(text, pieces), chars));
+      parts.iter().for_each(|&(text, pieces)| append(&mut t, part(text, pieces), join));
       let ids: Vec<u32> = t.tokens.iter().map(|t| t.id).collect();
       let pieces: Vec<String> = t.tokens.into_iter().map(|t| t.piece).collect();
       (t.text, pieces, ids)
@@ -187,7 +208,7 @@ mod tests {
     // Characters (GigaAM ctc and rnnt): an empty piece is skipped, a space token that the text
     // drops stays alone.
     let (text, pieces, ids) = join(
-      true,
+      Join::Chars,
       &[("ab c", &["a", "b", " ", "c"]), ("", &[]), ("de", &["d", "e"]), ("f", &[" ", "f"])],
     );
     assert_eq!(text, "ab c de f");
@@ -195,8 +216,18 @@ mod tests {
     assert_eq!(ids, [0, 1, 2, 3, 0, 1, 0, 1]);
 
     // Other vocabularies keep their pieces: `▁`, a leading space, or none (Chinese).
-    let (text, pieces, _) = join(false, &[("a", &["▁a"]), ("b", &[" b"]), ("中文", &["中", "文"])]);
+    let (text, pieces, _) =
+      join(Join::Space, &[("a", &["▁a"]), ("b", &[" b"]), ("中文", &["中", "文"])]);
     assert_eq!(text, "a b 中文");
     assert_eq!(pieces, ["▁a", " b", "中", "文"]);
+
+    // Chinese and Japanese pieces close up; Korean and a change of script keep the space.
+    let texts = |parts: &[&str]| {
+      let parts: Vec<(&str, &[&str])> = parts.iter().map(|&t| (t, &[][..])).collect();
+      join(Join::Script, &parts).0
+    };
+    assert_eq!(texts(&["今天。", "明天"]), "今天。明天");
+    assert_eq!(texts(&["です", "カナ", "abc", "中"]), "ですカナ abc 中");
+    assert_eq!(texts(&["안녕", "하세요"]), "안녕 하세요");
   }
 }

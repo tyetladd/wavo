@@ -1,0 +1,20 @@
+## ar-short+lang=ar
+text: انقطاع النوم هو عملية الاستيقاظ عن عمد خلال فترة نومك الطبيعية، والنوم بعد فترة قصيرة من عشرة إلى ستين دقيقة.
+
+## ja-short+lang=ja
+text: しかし、通信経路が遅いため、西洋のスタイルは25年から30年遅れている可能性があります。
+
+## jfk
+text: And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.
+
+## ko-short+lang=ko
+text: 무리는 한 마리에서 세 마리의 동족 성인 수컷과 무려 삼십 마리에 이르는 암컷과 새끼로 구성됩니다.
+
+## vi-short+lang=vi
+text: Ngày 15 tháng 8 năm 1940, quân Đồng minh mở chiến dịch Dragon xâm chiếm miền Nam nước Pháp.
+
+## zh-short
+text: 日本原子农机构表示,核电站检测出了放射性物质(燕核电)。
+
+## zh-short+lang=zh
+text: 日本原子农机构表示,核电站检测出了放射性物质(燕核电)。

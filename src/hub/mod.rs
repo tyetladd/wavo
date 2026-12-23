@@ -196,6 +196,9 @@ static UK_EN: &[&str] = &["uk", "en"];
 /// GigaAM Multilingual's, in its model card's order.
 static GIGAAM_ML: &[&str] = &["ru", "en", "kk", "ky", "uz"];
 static ZH_EN: &[&str] = &["zh", "en"];
+/// Cohere Transcribe 2, its `general.languages`.
+static COHERE: &[&str] =
+  &["en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar"];
 /// transcribe.cpp's `V3_LANGUAGES`, in the model card's order.
 static PARAKEET_V3: &[&str] = &[
   "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
@@ -251,6 +254,7 @@ pub static MODELS: &[ModelInfo] = &[
   ModelInfo { name: "breeze-asr-25", owner: HC, full_name: "Breeze-ASR-25", size: 1_667_964_224, languages: "Taiwanese Mandarin and English", langs: ZH_EN, punctuated: true, family: "Whisper", maker: "MediaTek Research", card: "https://huggingface.co/MediaTek-Research/Breeze-ASR-25" },
   ModelInfo { name: "moonshine-tiny", owner: HC, full_name: "moonshine-tiny", size: 35_466_912, languages: "English", langs: EN, punctuated: true, family: "Moonshine", maker: "Useful Sensors", card: "https://huggingface.co/UsefulSensors/moonshine-tiny" },
   ModelInfo { name: "moonshine-base", owner: HC, full_name: "moonshine-base", size: 77_476_480, languages: "English", langs: EN, punctuated: true, family: "Moonshine", maker: "Useful Sensors", card: "https://huggingface.co/UsefulSensors/moonshine-base" },
+  ModelInfo { name: "cohere-nano", owner: HC, full_name: "cohere-transcribe-2.0-nano", size: 527_797_280, languages: "14 languages", langs: COHERE, punctuated: true, family: "Cohere", maker: "Cohere", card: "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano" },
   ModelInfo { name: "nemotron-diarization", owner: MU, full_name: "Nemotron-3-Diarization", size: 108_674_112, languages: "any language", langs: &[], punctuated: false, family: "Sortformer", maker: "NVIDIA", card: "https://huggingface.co/nvidia/Nemotron-3-Diarization" },
 ];
 
@@ -655,7 +659,7 @@ mod tests {
   #[test]
   fn catalog_fields() {
     for m in MODELS {
-      let families = ["Parakeet", "GigaAM", "Whisper", "Moonshine", "Sortformer"];
+      let families = ["Parakeet", "GigaAM", "Whisper", "Moonshine", "Cohere", "Sortformer"];
       assert!(families.contains(&m.family), "{}", m.name);
       assert!(!m.maker.is_empty() && !m.languages.is_empty(), "{}", m.name);
       let repo: Vec<&str> =
